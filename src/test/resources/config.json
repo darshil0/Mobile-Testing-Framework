@@ -7,6 +7,9 @@
     "app": "${ANDROID_APP_PATH:-/path/to/your/app.apk}",
     "appPackage": "${ANDROID_APP_PACKAGE:-com.example.app}",
     "appActivity": "${ANDROID_APP_ACTIVITY:-com.example.app.MainActivity}",
+    "launchElementId": "",
+    "sampleButtonId": "",
+    "expectedResultText": "",
     "autoGrantPermissions": true,
     "newCommandTimeout": 300
   },

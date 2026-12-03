@@ -8,12 +8,13 @@ on:
 
 jobs:
   test:
-    runs-on: macos-13
+    # Android emulator tests run on Linux: faster, cheaper, and macos-13 runners are retired.
+    runs-on: ubuntu-latest
     timeout-minutes: 45
 
     env:
-      ANDROID_VERSION: "31"
-      ANDROID_DEVICE_NAME: "Nexus 6"
+      ANDROID_VERSION: "13"
+      ANDROID_DEVICE_NAME: "Pixel 6 API 31"
       ANDROID_APP_PATH: ${{ github.workspace }}/app/app-debug.apk
 
     steps:
@@ -39,7 +40,18 @@ jobs:
           echo "NODE_PATH=$(which node)" >> $GITHUB_ENV
           echo "APPIUM_JS_PATH=$(npm root -g)/appium/build/lib/main.js" >> $GITHUB_ENV
 
+      - name: Check app artifact
+        id: app_check
+        run: |
+          if [ -f "$ANDROID_APP_PATH" ]; then
+            echo "exists=true" >> $GITHUB_OUTPUT
+          else
+            echo "exists=false" >> $GITHUB_OUTPUT
+            echo "::warning::No APK found at $ANDROID_APP_PATH. Commit one under app/ or point ANDROID_APP_PATH at your artifact. Device tests will be skipped."
+          fi
+
       - name: Run Android Tests
+        if: steps.app_check.outputs.exists == 'true'
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 31
@@ -51,15 +63,15 @@ jobs:
           script: mvn clean test -Dplatform=android -DsuiteXmlFile=testng-android.xml
 
       - name: Upload Allure Results
-        if: always()
+        if: always() && steps.app_check.outputs.exists == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: allure-results
+          name: allure-results-android
           path: target/allure-results
 
       - name: Upload Screenshots
-        if: failure()
+        if: failure() && steps.app_check.outputs.exists == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: test-screenshots
+          name: test-screenshots-android
           path: reports/screenshots/

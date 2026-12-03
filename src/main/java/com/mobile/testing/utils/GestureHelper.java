@@ -16,6 +16,7 @@ import org.slf4j.LoggerFactory;
 public class GestureHelper {
   private static final Logger logger = LoggerFactory.getLogger(GestureHelper.class);
   private static final Duration SWIPE_DURATION = Duration.ofMillis(1000);
+  private static final int MAX_SCROLLS = 10;
 
   /**
    * Swipes up on the screen (from 80% to 20% of screen height).
@@ -78,6 +79,9 @@ public class GestureHelper {
    * @param duration The duration of the swipe.
    */
   public static void swipe(AppiumDriver driver, Point start, Point end, Duration duration) {
+    Dimension screenSize = driver.manage().window().getSize();
+    validateViewportPoint(start, screenSize);
+    validateViewportPoint(end, screenSize);
     try {
       logger.info("Swiping from {} to {} in {}ms", start, end, duration.toMillis());
       PointerInput finger = new PointerInput(PointerInput.Kind.TOUCH, "finger");
@@ -178,10 +182,10 @@ public class GestureHelper {
   public static void scrollToElement(AppiumDriver driver, WebElement element, Direction direction) {
     try {
       logger.info("Scrolling {} to find element", direction);
-      int maxScrolls = 10;
       int scrollCount = 0;
+      Point lastPosition = null;
 
-      while (!isElementInView(element) && scrollCount < maxScrolls) {
+      while (!isElementInView(element) && scrollCount < MAX_SCROLLS) {
         switch (direction) {
           case UP:
             swipeUp(driver);
@@ -197,10 +201,19 @@ public class GestureHelper {
             break;
         }
         scrollCount++;
+
+        // Stop early when the screen stops changing (end of list / already at edge).
+        Point currentPosition = safeLocation(element);
+        if (lastPosition != null && currentPosition != null
+            && lastPosition.equals(currentPosition)) {
+          logger.info("Screen stopped scrolling after {} swipes; stopping early.", scrollCount);
+          break;
+        }
+        lastPosition = currentPosition;
       }
 
-      if (scrollCount == maxScrolls) {
-        logger.warn("Element not found after {} scrolls", maxScrolls);
+      if (!isElementInView(element)) {
+        logger.warn("Element not found after {} scrolls", MAX_SCROLLS);
       }
     } catch (Exception e) {
       logger.error("Failed to scroll to element", e);
@@ -218,15 +231,40 @@ public class GestureHelper {
     scrollToElement(driver, element, Direction.UP);
   }
 
+  private static void validateViewportPoint(Point point, Dimension screenSize) {
+    if (point == null) {
+      throw new IllegalArgumentException("Swipe point must not be null");
+    }
+    if (point.x < 0 || point.y < 0 || point.x > screenSize.width || point.y > screenSize.height) {
+      throw new IllegalArgumentException(
+          String.format(
+              "Swipe point (%d, %d) is outside the viewport %dx%d",
+              point.x, point.y, screenSize.width, screenSize.height));
+    }
+  }
+
   private static Point getCenter(WebElement element) {
     Point location = element.getLocation();
     Dimension size = element.getSize();
     return new Point(location.x + size.width / 2, location.y + size.height / 2);
   }
 
+  private static Point safeLocation(WebElement element) {
+    try {
+      return element != null ? element.getLocation() : null;
+    } catch (org.openqa.selenium.StaleElementReferenceException e) {
+      return null;
+    } catch (Exception e) {
+      return null;
+    }
+  }
+
   private static boolean isElementInView(WebElement element) {
     try {
-      return element.isDisplayed();
+      return element != null && element.isDisplayed();
+    } catch (org.openqa.selenium.StaleElementReferenceException e) {
+      logger.debug("Element went stale while checking visibility", e);
+      return false;
     } catch (Exception e) {
       return false;
     }

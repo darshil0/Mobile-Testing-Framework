@@ -11,13 +11,6 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 60
 
-    env:
-      # Override config.json defaults via the framework's env-var interpolation (${VAR:-default}).
-      # macOS-latest ships Xcode 16+ with iOS 18 simulators — iOS 16.0 is not available.
-      IOS_VERSION: "18.0"
-      IOS_DEVICE_NAME: "iPhone 16"
-      IOS_APP_PATH: ${{ github.workspace }}/app/app-debug.app  # Update to your actual .app path
-
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -44,22 +37,47 @@ jobs:
           echo "NODE_PATH=$(which node)" >> $GITHUB_ENV
           echo "APPIUM_JS_PATH=$(npm root -g)/appium/build/lib/main.js" >> $GITHUB_ENV
 
-      - name: List Available iOS Simulators
-        # xcrun simctl lists simulators; xcrun xctrace lists Instruments trace targets (wrong tool)
-        run: xcrun simctl list devices available
+      - name: Detect available simulator
+        # Pick an actually-installed iOS 18 runtime and a matching iPhone instead of
+        # hardcoding versions that may not exist on this runner image.
+        run: |
+          xcrun simctl list devices available
+          IOS_VERSION=$(xcrun simctl list runtimes available | grep -o 'iOS 18\.[0-9]*' | head -1 | awk '{print $2}')
+          DEVICE_NAME=$(xcrun simctl list devices available | grep -o 'iPhone 16[^(:]*' | head -1 | xargs)
+          if [ -z "$IOS_VERSION" ] || [ -z "$DEVICE_NAME" ]; then
+            echo "::error::No iOS 18 runtime or iPhone 16 simulator found on this runner."
+            exit 1
+          fi
+          echo "IOS_VERSION=$IOS_VERSION" >> $GITHUB_ENV
+          echo "IOS_DEVICE_NAME=$DEVICE_NAME" >> $GITHUB_ENV
+          echo "Using iOS $IOS_VERSION on $DEVICE_NAME"
+
+      - name: Check app artifact
+        id: app_check
+        run: |
+          APP_PATH="${{ github.workspace }}/app/app-debug.app"
+          if [ -d "$APP_PATH" ]; then
+            echo "exists=true" >> $GITHUB_OUTPUT
+          else
+            echo "exists=false" >> $GITHUB_OUTPUT
+            echo "::warning::No .app bundle found at $APP_PATH. Commit one under app/ or point IOS_APP_PATH at your artifact. Simulator tests will be skipped."
+          fi
 
       - name: Run iOS Tests
+        if: steps.app_check.outputs.exists == 'true'
+        env:
+          IOS_APP_PATH: ${{ github.workspace }}/app/app-debug.app
         run: mvn clean test -Dplatform=ios -DsuiteXmlFile=testng-ios.xml
 
       - name: Upload Allure Results
-        if: always()
+        if: always() && steps.app_check.outputs.exists == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: allure-results-ios
           path: target/allure-results/
 
       - name: Upload Screenshots
-        if: failure()
+        if: failure() && steps.app_check.outputs.exists == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: test-screenshots-ios

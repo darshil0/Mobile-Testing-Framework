@@ -1,6 +1,7 @@
 package com.mobile.testing.listeners;
 
 import com.mobile.testing.utils.DriverManager;
+import io.appium.java_client.AppiumDriver;
 import io.qameta.allure.Attachment;
 import java.io.File;
 import java.text.SimpleDateFormat;
@@ -88,24 +89,23 @@ public class TestListener implements ITestListener {
   }
 
   /**
-   * Takes a screenshot and saves it to the reports/screenshots directory. Uses {@link
-   * DriverManager#getDriver()} which returns {@code null} safely when no driver is active.
+   * Takes a screenshot and saves it to the reports/screenshots directory. Uses the driver captured
+   * at test-failure time (single lookup) and tolerates a driver that quits mid-teardown.
    *
    * @param testName The name of the test, used in the screenshot filename.
    */
   private void takeScreenshot(String testName) {
+    AppiumDriver currentDriver = DriverManager.getDriver();
+    if (currentDriver == null) {
+      logger.warn("Cannot take screenshot - driver is null");
+      return;
+    }
     try {
-      // DriverManager.getDriver() returns null when driver is not initialized — safe to check here
-      if (DriverManager.getDriver() == null) {
-        logger.warn("Cannot take screenshot - driver is null");
-        return;
-      }
-
-      TakesScreenshot screenshot = (TakesScreenshot) DriverManager.getDriver();
+      TakesScreenshot screenshot = (TakesScreenshot) currentDriver;
       File source = screenshot.getScreenshotAs(OutputType.FILE);
 
       String timestamp = new SimpleDateFormat("yyyyMMdd_HHmmss").format(new Date());
-      String fileName = testName + "_FAILED_" + timestamp + ".png";
+      String fileName = testName + "_FAILED_" + timestamp + "_" + System.nanoTime() + ".png";
       String destination = "reports/screenshots/" + fileName;
 
       File destFile = new File(destination);
@@ -116,6 +116,9 @@ public class TestListener implements ITestListener {
 
       // Attach to Allure
       attachScreenshotToAllure(source);
+    } catch (org.openqa.selenium.WebDriverException e) {
+      // Session may already be gone during teardown races - not fatal.
+      logger.warn("Could not capture failure screenshot (session likely closed): {}", e.getMessage());
     } catch (Exception e) {
       logger.error("Failed to take screenshot: {}", e.getMessage());
       logger.debug("Screenshot error details: ", e);

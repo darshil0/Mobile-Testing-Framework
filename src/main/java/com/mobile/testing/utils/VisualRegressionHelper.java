@@ -4,6 +4,7 @@ import io.appium.java_client.AppiumDriver;
 import java.awt.Color;
 import java.awt.image.BufferedImage;
 import java.io.File;
+import java.io.IOException;
 import javax.imageio.ImageIO;
 import org.openqa.selenium.OutputType;
 import org.openqa.selenium.TakesScreenshot;
@@ -28,13 +29,36 @@ public class VisualRegressionHelper {
    * @return true if the current screen matches the baseline within the tolerance.
    */
   public static boolean verifyScreen(AppiumDriver driver, String baselineName, double tolerance) {
-    try {
-      File baselineFile = new File(BASELINE_DIR + baselineName + ".png");
+    if (baselineName == null || baselineName.trim().isEmpty()) {
+      logger.error("Baseline name must not be null or empty.");
+      return false;
+    }
+    if (tolerance < 0.0 || tolerance > 100.0) {
+      logger.error("Tolerance must be between 0.0 and 100.0, got: {}", tolerance);
+      return false;
+    }
 
+    BufferedImage actualImage;
+    try {
       TakesScreenshot ts = (TakesScreenshot) driver;
       File actualFile = ts.getScreenshotAs(OutputType.FILE);
-      BufferedImage actualImage = ImageIO.read(actualFile);
+      actualImage = ImageIO.read(actualFile);
+      if (actualImage == null) {
+        logger.error("Captured screenshot could not be decoded as an image (corrupt/empty file).");
+        return false;
+      }
+      if (actualImage.getWidth() <= 0 || actualImage.getHeight() <= 0) {
+        logger.error("Captured screenshot has invalid dimensions: {}x{}",
+            actualImage.getWidth(), actualImage.getHeight());
+        return false;
+      }
+    } catch (Exception e) {
+      logger.error("Failed to capture screenshot for visual comparison: {}", e.getMessage(), e);
+      return false;
+    }
 
+    File baselineFile = new File(BASELINE_DIR + baselineName + ".png");
+    try {
       if (!baselineFile.exists()) {
         logger.warn(
             "Baseline image not found. Saving current screen as baseline: {}",
@@ -45,6 +69,10 @@ public class VisualRegressionHelper {
       }
 
       BufferedImage baselineImage = ImageIO.read(baselineFile);
+      if (baselineImage == null) {
+        logger.error("Baseline image {} is unreadable or corrupt.", baselineFile.getPath());
+        return false;
+      }
 
       if (baselineImage.getWidth() != actualImage.getWidth()
           || baselineImage.getHeight() != actualImage.getHeight()) {
@@ -54,14 +82,15 @@ public class VisualRegressionHelper {
             baselineImage.getHeight(),
             actualImage.getWidth(),
             actualImage.getHeight());
+        saveDiff(baselineName, buildDiffImage(baselineImage, actualImage));
         return false;
       }
 
-      int diffPixels = 0;
-      int totalPixels = baselineImage.getWidth() * baselineImage.getHeight();
       BufferedImage diffImage =
           new BufferedImage(
               baselineImage.getWidth(), baselineImage.getHeight(), BufferedImage.TYPE_INT_RGB);
+      int diffPixels = 0;
+      int totalPixels = baselineImage.getWidth() * baselineImage.getHeight();
 
       for (int y = 0; y < baselineImage.getHeight(); y++) {
         for (int x = 0; x < baselineImage.getWidth(); x++) {
@@ -79,14 +108,11 @@ public class VisualRegressionHelper {
 
       double diffPercentage = ((double) diffPixels / totalPixels) * 100.0;
       logger.info(
-          "Visual comparison for '{}': {}% difference",
-          baselineName, String.format("%.2f", diffPercentage));
+          "Visual comparison for '{}': {}% difference (tolerance {}%)",
+          baselineName, String.format("%.2f", diffPercentage), String.format("%.2f", tolerance));
 
       if (diffPercentage > tolerance) {
-        File diffFile = new File(DIFF_DIR + baselineName + "_diff.png");
-        diffFile.getParentFile().mkdirs();
-        ImageIO.write(diffImage, "png", diffFile);
-        logger.error("Visual mismatch exceeds tolerance! Diff saved to: {}", diffFile.getPath());
+        saveDiff(baselineName, diffImage);
         return false;
       }
 
@@ -94,6 +120,31 @@ public class VisualRegressionHelper {
     } catch (Exception e) {
       logger.error("Error during visual regression testing: {}", e.getMessage(), e);
       return false;
+    }
+  }
+
+  private static BufferedImage buildDiffImage(BufferedImage baseline, BufferedImage actual) {
+    int width = Math.min(baseline.getWidth(), actual.getWidth());
+    int height = Math.min(baseline.getHeight(), actual.getHeight());
+    BufferedImage diff = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+    for (int y = 0; y < height; y++) {
+      for (int x = 0; x < width; x++) {
+        diff.setRGB(x, y, baseline.getRGB(x, y) == actual.getRGB(x, y)
+            ? baseline.getRGB(x, y)
+            : Color.RED.getRGB());
+      }
+    }
+    return diff;
+  }
+
+  private static void saveDiff(String baselineName, BufferedImage diffImage) {
+    File diffFile = new File(DIFF_DIR + baselineName + "_diff.png");
+    try {
+      diffFile.getParentFile().mkdirs();
+      ImageIO.write(diffImage, "png", diffFile);
+      logger.error("Visual mismatch! Diff saved to: {}", diffFile.getPath());
+    } catch (IOException e) {
+      logger.error("Failed to write diff image to {}: {}", diffFile.getPath(), e.getMessage());
     }
   }
 }

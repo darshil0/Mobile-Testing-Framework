@@ -152,6 +152,9 @@ public class ConfigReader {
    * Resolves environment variables in the config value. Supports the format
    * ${ENV_VAR:-default_value} and can handle multiple placeholders in a single string.
    *
+   * <p>Unresolvable placeholders keep their raw form so callers can detect them, and an unmatched
+   * closing {@code '}${'} is preserved literally.
+   *
    * @param value The value to resolve.
    * @return The resolved value.
    */
@@ -160,6 +163,7 @@ public class ConfigReader {
       return null;
     }
 
+    // [^:}]+ must not swallow the ':-' separator; the inner [^}]* allows ':' and nested text.
     Pattern pattern = Pattern.compile("\\$\\{([^:}]+)(?::-([^}]*))?\\}");
     Matcher matcher = pattern.matcher(value);
     StringBuilder sb = new StringBuilder();
@@ -169,15 +173,49 @@ public class ConfigReader {
       String defaultValue = matcher.group(2);
 
       String envValue = System.getenv(envVar);
-      if (envValue == null) {
-        envValue = System.getProperty(envVar, defaultValue);
+      if (envValue == null || envValue.isEmpty()) {
+        String propValue = System.getProperty(envVar);
+        if (propValue != null) {
+          envValue = propValue;
+        }
       }
 
-      matcher.appendReplacement(
-          sb, envValue != null ? Matcher.quoteReplacement(envValue) : matcher.group(0));
+      if (envValue != null && !envValue.isEmpty()) {
+        matcher.appendReplacement(sb, Matcher.quoteReplacement(envValue));
+      } else if (defaultValue != null) {
+        matcher.appendReplacement(sb, Matcher.quoteReplacement(defaultValue));
+      } else {
+        // Keep the raw placeholder visible so callers can detect unset required values.
+        matcher.appendReplacement(sb, Matcher.quoteReplacement(matcher.group(0)));
+      }
     }
     matcher.appendTail(sb);
     return sb.toString();
+  }
+
+  /**
+   * Returns true when the resolved value still contains an unresolvable {@code ${...}}
+   * placeholder (e.g. no default was configured and the env var is unset).
+   */
+  public static boolean containsUnresolvedPlaceholder(String value) {
+    return value != null && Pattern.compile("\\$\\{[^}]*\\}").matcher(value).find();
+  }
+
+  /**
+   * Gets the Appium server host from the config.
+   *
+   * @return The Appium host (e.g. {@code 127.0.0.1}).
+   */
+  public String getAppiumHost() {
+    JsonObject appiumConfig = config.getAsJsonObject(APPIUM);
+    if (appiumConfig == null) {
+      throw new RuntimeException("Appium server configuration not found in config.json");
+    }
+    JsonElement hostElement = appiumConfig.get(HOST);
+    if (hostElement == null || hostElement.isJsonNull()) {
+      throw new RuntimeException("Appium host missing in config.json");
+    }
+    return resolveEnvironmentVariable(hostElement.getAsString());
   }
 
   /**
@@ -200,17 +238,32 @@ public class ConfigReader {
     }
 
     String host = resolveEnvironmentVariable(hostElement.getAsString());
-    String port = resolveEnvironmentVariable(portElement.getAsString());
+    String rawPort = resolveEnvironmentVariable(portElement.getAsString());
+    if (rawPort == null || rawPort.trim().isEmpty()) {
+      throw new RuntimeException("Appium port in config.json resolved to an empty value");
+    }
+    try {
+      int port = Integer.parseInt(rawPort.trim());
+      if (port < 1 || port > 65535) {
+        throw new NumberFormatException();
+      }
+    } catch (NumberFormatException e) {
+      throw new RuntimeException(
+          "Appium port in config.json must be a valid port number, got: " + rawPort, e);
+    }
     String path =
         (pathElement != null && !pathElement.isJsonNull())
             ? resolveEnvironmentVariable(pathElement.getAsString())
             : "";
+    if (path == null) {
+      path = "";
+    }
 
     if (!path.isEmpty() && !path.startsWith("/")) {
       path = "/" + path;
     }
 
-    return String.format("http://%s:%s%s", host, port, path);
+    return String.format("http://%s:%d%s", host, Integer.parseInt(rawPort.trim()), path);
   }
 
   /**
@@ -295,6 +348,9 @@ public class ConfigReader {
   }
 
   private Object parseJsonElement(JsonElement element) {
+    if (element.isJsonNull()) {
+      return null;
+    }
     if (element.isJsonPrimitive()) {
       com.google.gson.JsonPrimitive primitive = element.getAsJsonPrimitive();
       if (primitive.isBoolean()) return primitive.getAsBoolean();
@@ -303,11 +359,18 @@ public class ConfigReader {
         if (d == (long) d) return (long) d;
         return d;
       }
-      return resolveEnvironmentVariable(primitive.getAsString());
+      String resolved = resolveEnvironmentVariable(primitive.getAsString());
+      if (resolved == null || resolved.isEmpty()) {
+        return null;
+      }
+      return resolved;
     } else if (element.isJsonObject()) {
       Map<String, Object> map = new HashMap<>();
       for (Map.Entry<String, JsonElement> entry : element.getAsJsonObject().entrySet()) {
-        map.put(entry.getKey(), parseJsonElement(entry.getValue()));
+        Object value = parseJsonElement(entry.getValue());
+        if (value != null) {
+          map.put(entry.getKey(), value);
+        }
       }
       return map;
     }

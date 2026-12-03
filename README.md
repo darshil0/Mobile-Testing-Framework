@@ -26,26 +26,24 @@ Copy the example values in `src/test/resources/config.json` to match the applica
 - `IOS_APP_PATH`, `IOS_VERSION`, `IOS_DEVICE_NAME`, `IOS_BUNDLE_ID`
 - `APPIUM_HOST`, `APPIUM_PORT`, and `APPIUM_PATH`
 
-The default suite is Android-only so a normal build does not accidentally require an iOS host. The sample tests use placeholder application locators and must be replaced with locators from your app.
+The default suite (`testng.xml`) is Android-only so a normal build does not accidentally require an iOS host. The sample tests are driven by config keys in the platform section of `src/test/resources/config.json` (`launchElementId`, `sampleButtonId`, `expectedResultText`); they skip with a clear message when those keys are not set for a real application.
 
 ## Running tests
 
 The framework starts and stops a local Appium server automatically.
 
 ```bash
-# Default Android suite
+# Default Android suite (testng.xml)
 mvn clean test
 
 # Explicit suites
 mvn clean test -DsuiteXmlFile=testng-android.xml
 mvn clean test -DsuiteXmlFile=testng-ios.xml
-
-# Override the platform parameter
-mvn test -Dplatform=android
-mvn test -Dplatform=ios
 ```
 
-To use an already-running Appium server, set `APPIUM_HOST`, `APPIUM_PORT`, and optionally `APPIUM_PATH`; the framework still starts its local service by default, so disable the lifecycle in your own test base class when managing Appium externally.
+The `platform` parameter comes from each suite XML (`android` or `ios`), not from a `-Dplatform` flag.
+
+To use an already-running Appium server, set `APPIUM_REMOTE_URL` (for example `http://127.0.0.1:4723`) or point `APPIUM_HOST` in `config.json` at a non-localhost address. In both cases the framework skips starting its own local server and connects straight to yours.
 
 ## Project layout
 

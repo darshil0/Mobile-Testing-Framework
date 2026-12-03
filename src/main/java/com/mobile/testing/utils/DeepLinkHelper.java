@@ -19,9 +19,20 @@ public class DeepLinkHelper {
    * @param appPackage The package name for Android, or bundle ID for iOS.
    */
   public static void openDeepLink(AppiumDriver driver, String url, String appPackage) {
+    if (driver == null) {
+      throw new IllegalArgumentException("Driver must be initialized before opening a deep link.");
+    }
+    if (url == null || !url.matches("^[a-zA-Z][a-zA-Z0-9+.-]*://.+")) {
+      throw new IllegalArgumentException(
+          "Deep link URL must be a valid URI with a scheme, got: " + url);
+    }
     logger.info("Opening deep link: {} for package/bundle: {}", url, appPackage);
 
     if (driver instanceof AndroidDriver) {
+      if (appPackage == null || appPackage.trim().isEmpty()) {
+        throw new IllegalArgumentException(
+            "Android deep links require an appPackage (set 'appPackage' in config.json");
+      }
       // Android specific deep link trigger via adb shell
       Map<String, String> args =
           Map.of(
@@ -29,6 +40,10 @@ public class DeepLinkHelper {
               "package", appPackage);
       driver.executeScript("mobile: deepLink", args);
     } else if (driver instanceof IOSDriver) {
+      if (appPackage == null || appPackage.trim().isEmpty()) {
+        throw new IllegalArgumentException(
+            "iOS deep links require a bundleId (set 'bundleId' in config.json");
+      }
       // iOS specific deep link trigger via Safari or direct executeScript
       // Note: In modern Appium, the 'mobile: deepLink' is also supported for iOS
       Map<String, String> args =

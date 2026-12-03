@@ -10,6 +10,7 @@ import io.appium.java_client.remote.options.BaseOptions;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.time.Duration;
+import java.util.HashSet;
 import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -48,8 +49,8 @@ public class DriverManager {
     if (ANDROID.equalsIgnoreCase(platform)) {
       UiAutomator2Options options = new UiAutomator2Options();
       setCommonCapabilities(platform, options);
-      options.setAppPackage(config.getPlatformCapability(ANDROID, "appPackage"));
-      options.setAppActivity(config.getPlatformCapability(ANDROID, "appActivity"));
+      setIfPresent(options, "appium:appPackage", config.getPlatformCapability(ANDROID, "appPackage"));
+      setIfPresent(options, "appium:appActivity", config.getPlatformCapability(ANDROID, "appActivity"));
       options.setAutoGrantPermissions(
           config.getPlatformBooleanCapability(ANDROID, "autoGrantPermissions", true));
 
@@ -57,15 +58,7 @@ public class DriverManager {
       java.util.Map<String, Object> extraCaps = config.getPlatformCapabilities(ANDROID);
       extraCaps.forEach(
           (k, v) -> {
-            if (!"appPackage".equals(k)
-                && !"appActivity".equals(k)
-                && !"autoGrantPermissions".equals(k)
-                && !"platformName".equals(k)
-                && !"platformVersion".equals(k)
-                && !"deviceName".equals(k)
-                && !"automationName".equals(k)
-                && !"app".equals(k)
-                && !"newCommandTimeout".equals(k)) {
+            if (!isManagedCapability(k)) {
               options.setCapability(k, v);
             }
           });
@@ -76,7 +69,7 @@ public class DriverManager {
     } else if (IOS.equalsIgnoreCase(platform)) {
       XCUITestOptions options = new XCUITestOptions();
       setCommonCapabilities(platform, options);
-      options.setBundleId(config.getPlatformCapability(IOS, "bundleId"));
+      setIfPresent(options, "appium:bundleId", config.getPlatformCapability(IOS, "bundleId"));
       options.setAutoAcceptAlerts(
           config.getPlatformBooleanCapability(IOS, "autoAcceptAlerts", true));
 
@@ -84,14 +77,7 @@ public class DriverManager {
       java.util.Map<String, Object> extraCaps = config.getPlatformCapabilities(IOS);
       extraCaps.forEach(
           (k, v) -> {
-            if (!"bundleId".equals(k)
-                && !"autoAcceptAlerts".equals(k)
-                && !"platformName".equals(k)
-                && !"platformVersion".equals(k)
-                && !"deviceName".equals(k)
-                && !"automationName".equals(k)
-                && !"app".equals(k)
-                && !"newCommandTimeout".equals(k)) {
+            if (!isManagedCapability(k)) {
               options.setCapability(k, v);
             }
           });
@@ -120,15 +106,72 @@ public class DriverManager {
     options.setPlatformVersion(config.getPlatformCapability(platform, "platformVersion"));
     options.setAutomationName(config.getPlatformCapability(platform, "automationName"));
 
-    options.setCapability(
-        "appium:deviceName", config.getPlatformCapability(platform, "deviceName"));
-    options.setCapability("appium:app", config.getPlatformCapability(platform, "app"));
+    setIfPresent(options, "appium:deviceName", config.getPlatformCapability(platform, "deviceName"));
+    // app must be omitted entirely when not configured - sending app=null or the
+    // unresolved /path/to placeholder makes the Appium server fail the session.
+    String appPath = config.getPlatformCapability(platform, "app");
+    if (appPath != null && !appPath.trim().isEmpty() && !looksLikePlaceholder(appPath)) {
+      options.setCapability("appium:app", appPath.trim());
+      logger.info("Using app artifact: {}", appPath);
+    } else {
+      logger.warn(
+          "No valid app path configured for {}; session will rely on appPackage/bundleId "
+              + "or an already-installed app.",
+          platform);
+    }
     options.setCapability("appium:noReset", config.isNoReset());
     options.setCapability("appium:fullReset", config.isFullReset());
 
     int timeout = config.getPlatformIntCapability(platform, "newCommandTimeout", 300);
     options.setCapability("appium:newCommandTimeout", timeout);
   }
+
+  /** Sets a capability only when the resolved value is present and not a config placeholder. */
+  private static void setIfPresent(BaseOptions<?> options, String key, String value) {
+    if (value != null && !value.trim().isEmpty() && !looksLikePlaceholder(value)) {
+      options.setCapability(key, value.trim());
+    } else {
+      logger.debug("Skipping capability {} (not configured or unresolved placeholder)", key);
+    }
+  }
+
+  /** Detects leftover config placeholders like /path/to/your/app.apk or ${VAR}. */
+  private static boolean looksLikePlaceholder(String value) {
+    String lower = value.toLowerCase();
+    return value.contains("${")
+        || lower.contains("/path/to/")
+        || lower.contains("your_app")
+        || lower.contains("your app");
+  }
+
+  /**
+   * Capability keys already applied through typed setters above; re-adding them raw would either
+   * duplicate them or overwrite the typed value. Vendor-prefixed keys (containing ':') are always
+   * passed through so cloud providers keep working.
+   */
+  private static boolean isManagedCapability(String key) {
+    if (key != null && key.contains(":")) {
+      return false;
+    }
+    return PLATFORM_MANAGED_CAPS.contains(key);
+  }
+
+  private static final Set<String> PLATFORM_MANAGED_CAPS =
+      new HashSet<>(
+          java.util.List.of(
+              "platformName",
+              "platformVersion",
+              "deviceName",
+              "automationName",
+              "app",
+              "noReset",
+              "fullReset",
+              "newCommandTimeout",
+              "appPackage",
+              "appActivity",
+              "autoGrantPermissions",
+              "bundleId",
+              "autoAcceptAlerts"));
 
   /** Sets the implicit wait for the current driver instance. */
   private static void setupImplicitWait() {
